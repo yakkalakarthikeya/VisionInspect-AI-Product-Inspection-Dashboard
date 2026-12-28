@@ -1,0 +1,2 @@
+# Optional. Windows support depends on the GPU and available wheel.
+bitsandbytes==0.45.5

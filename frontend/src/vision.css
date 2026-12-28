@@ -1,0 +1,8 @@
+.profile-panel { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin: 0 0 18px; padding: 13px 16px; border: 1px solid var(--line); border-radius: 10px; background: white; }
+.profile-panel label { font-weight: 600; font-size: 14px; }
+.profile-panel select { font: inherit; padding: 7px 12px; border: 1px solid var(--line); border-radius: 7px; background: white; color: var(--ink); }
+.profile-panel small { color: var(--muted); flex-basis: 100%; }
+.result-overview .evidence-photo { display: block; flex: 0 0 190px; width: 190px; max-height: 190px; object-fit: contain; background: #eff4f7; border-radius: 10px; }
+.anomaly-view img { max-width: min(100%, 500px); max-height: 360px; object-fit: contain; border-radius: 8px; }
+.inspection-notes p { margin: 4px 0; }
+@media (max-width: 700px) { .result-overview .evidence-photo { width: 100%; flex-basis: auto; } }

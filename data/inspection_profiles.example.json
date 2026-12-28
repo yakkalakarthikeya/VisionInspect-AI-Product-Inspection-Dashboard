@@ -1,0 +1,12 @@
+[
+  {
+    "id": "laptop",
+    "label": "Laptop",
+    "match_terms": ["laptop", "notebook"],
+    "yolo_weights": null,
+    "yolo_confidence": 0.5,
+    "severity_by_label": {},
+    "patchcore_checkpoint": null,
+    "anomaly_threshold": null
+  }
+]
