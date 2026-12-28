@@ -1,5 +1,6 @@
 """Explicit product profiles prevent applying a defect model to the wrong product."""
 import json
+import re
 from pathlib import Path
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from typing import Literal
@@ -23,8 +24,9 @@ class Profile(BaseModel):
         return [x.strip().lower() for x in values]
 
     def matches(self, recognition):
-        text = (recognition.product_name + " " + recognition.category).lower()
-        return any(term in text for term in self.match_terms)
+        text = (recognition.product_name + " " + recognition.category).lower().replace("adaptor", "adapter")
+        terms = [term.replace("adaptor", "adapter") for term in self.match_terms]
+        return any(re.search(r"(?<!\w)" + re.escape(term) + r"(?!\w)", text) for term in terms)
 
 
 def load_profiles(data_dir: Path):

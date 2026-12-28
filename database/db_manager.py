@@ -58,7 +58,15 @@ class DatabaseManager:
 
     def list_inspections(self, limit: int = 100) -> list[dict]:
         with self.connection() as db:
-            rows = db.execute("""SELECT id, created_at, product_name, category, grade
+            rows = db.execute("""SELECT id, created_at, product_name, category, grade,
+                                 CASE
+                                   WHEN EXISTS (SELECT 1 FROM findings f WHERE f.inspection_id=inspections.id
+                                                AND f.verdict='supported') THEN 'Damage detected'
+                                   WHEN EXISTS (SELECT 1 FROM findings f WHERE f.inspection_id=inspections.id
+                                                AND f.verdict='uncertain') THEN 'Needs review'
+                                   WHEN json_extract(result_json,'$.screening')='no_signal' THEN 'No obvious damage flagged'
+                                   WHEN grade='Insufficient Evidence' THEN 'Ungraded'
+                                   ELSE grade END AS condition
                                  FROM inspections ORDER BY created_at DESC LIMIT ?""", (limit,)).fetchall()
         return [dict(row) for row in rows]
 

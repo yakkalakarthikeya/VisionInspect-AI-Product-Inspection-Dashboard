@@ -1,5 +1,6 @@
 """Local FastAPI service for the React product inspection dashboard."""
 import asyncio
+import base64
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from io import BytesIO
@@ -16,17 +17,49 @@ from database.db_manager import DatabaseManager
 from inspection.inspection_pipeline import inspect_image
 from models.qwen_inspector import QwenInspector
 from models.florence_inspector import FlorenceInspector
+from models.clip_inspector import ClipInspector, confirmed_recognition
+from models.product_catalog import CATALOG
 from inspection.profiles import load_profiles
+from inspection.schemas import Contract, ProductDetails
 from inspection.vision_pipeline import inspect_vision_image
 from models.download_progress import download_progress
 from models.model_loader import runtime_warning
 from preprocessing.image_quality import assess_quality
 from preprocessing.image_utils import decode_image
 from reporting.pdf_generator import generate_pdf
+from reporting.summary import report_view
 from utils.logging_utils import get_logger
 
 log = get_logger(__name__)
 MIME_TYPES = {"image/jpeg", "image/png", "image/webp"}
+
+
+class Revision(Contract):
+    product: str
+    details: ProductDetails
+    profile: str | None = None
+    label: str | None = None
+
+
+def check_origin(request):
+    origin = request.headers.get("origin")
+    allowed = {"http://localhost:5173", "http://127.0.0.1:5173",
+               "http://localhost:8000", "http://127.0.0.1:8000"}
+    if origin and origin not in allowed:
+        raise HTTPException(403, "Unrecognized dashboard origin.")
+
+
+async def read_body(request, limit):
+    content = bytearray()
+    async for chunk in request.stream():
+        if len(content) + len(chunk) > limit:
+            raise HTTPException(413, "Image exceeds the upload size limit.")
+        content.extend(chunk)
+    return bytes(content)
+
+
+def is_vision(inspector):
+    return isinstance(inspector, (FlorenceInspector, ClipInspector))
 
 
 class JobManager:
@@ -38,7 +71,7 @@ class JobManager:
         self.jobs = {}
         self.active = None
 
-    def submit(self, image, mode, profile_id=None):
+    def submit(self, image, mode, profile_id=None, recognition_override=None, label_image=None):
         with self.lock:
             if self.active is not None:
                 raise HTTPException(409, "The model is busy. Try again when the current job finishes.")
@@ -48,24 +81,26 @@ class JobManager:
             self.jobs[identifier] = {"id": identifier, "mode": mode, "state": "queued",
                                      "stage": "Waiting for model", "updated": now, "started": now}
             self.active = identifier
-            self.executor.submit(self._run, identifier, image, mode, profile_id)
+            self.executor.submit(self._run, identifier, image, mode, profile_id, recognition_override, label_image)
             return identifier
 
-    def _run(self, identifier, image, mode, profile_id):
+    def _run(self, identifier, image, mode, profile_id, recognition_override, label_image):
         def stage(message):
             with self.lock:
                 self.jobs[identifier].update(state="running", stage=message, updated=monotonic())
         try:
-            stage("Loading Florence-2 if needed" if isinstance(self.inspector, FlorenceInspector) else "Loading Qwen if needed")
-            self.inspector.load()
+            if not recognition_override:
+                stage("Loading local vision model if needed" if is_vision(self.inspector) else "Loading Qwen if needed")
+                self.inspector.load()
             if mode == "recognize":
                 stage("Identifying product")
                 quality = assess_quality(image)
-                recognition = self.inspector.recognize(image)
+                recognition = recognition_override or self.inspector.recognize(image)
                 result = {"recognition": recognition.model_dump(), "quality": quality.model_dump()}
             else:
-                if isinstance(self.inspector, FlorenceInspector):
-                    inspection = inspect_vision_image(image, self.inspector, self.settings, profile_id, on_stage=stage)
+                if is_vision(self.inspector):
+                    inspection = inspect_vision_image(image, self.inspector, self.settings, profile_id, on_stage=stage,
+                                                      recognition_override=recognition_override, label_image=label_image)
                 else:
                     inspection = inspect_image(image, self.inspector, self.settings, on_stage=stage)
                 stage("Saving inspection")
@@ -89,7 +124,7 @@ class JobManager:
                 raise HTTPException(404, "Job not found or expired.")
             result = {key: value for key, value in job.items() if key not in {"updated", "started"}}
             result["elapsed_seconds"] = round(monotonic() - job["started"], 1)
-        if result["state"] == "running" and result["stage"] in {"Loading Qwen if needed", "Loading Florence-2 if needed"}:
+        if result["state"] == "running" and result["stage"] == "Loading Qwen if needed":
             progress = download_progress(self.settings.florence_checkpoint if isinstance(self.inspector, FlorenceInspector) else self.settings.checkpoint)
             if progress and progress["downloaded_bytes"] < progress["total_bytes"]:
                 result["progress"] = progress
@@ -102,8 +137,9 @@ class JobManager:
 
 def create_app(settings=None, inspector=None, db=None):
     settings = settings or Settings.from_env()
-    inspector = inspector or (FlorenceInspector(settings) if settings.vision_backend == "florence" else QwenInspector(settings))
-    if isinstance(inspector, FlorenceInspector):
+    inspector = inspector or (ClipInspector(settings) if settings.vision_backend == "clip" else
+                              FlorenceInspector(settings) if settings.vision_backend == "florence" else QwenInspector(settings))
+    if is_vision(inspector):
         from models.vision_cache import configure_vision_cache
         configure_vision_cache(settings.data_dir)
     db = db or DatabaseManager(settings.data_dir)
@@ -111,7 +147,17 @@ def create_app(settings=None, inspector=None, db=None):
 
     @asynccontextmanager
     async def lifespan(_api):
+        warmup = None
+        if isinstance(inspector, ClipInspector):
+            async def preload():
+                try:
+                    await asyncio.to_thread(inspector.load)
+                except Exception:
+                    log.exception("Local CLIP warm-up failed")
+            warmup = asyncio.create_task(preload())
         yield
+        if warmup:
+            await warmup
         jobs.close()
 
     api = FastAPI(title="Product Inspection API", lifespan=lifespan)
@@ -120,7 +166,7 @@ def create_app(settings=None, inspector=None, db=None):
 
     @api.get("/api/health")
     def health():
-        vision = isinstance(inspector, FlorenceInspector)
+        vision = is_vision(inspector)
         warning = runtime_warning(settings) if not vision and inspector.status in {"Not loaded", "Load failed"} else None
         profiles, profile_error = [], None
         if vision:
@@ -129,40 +175,48 @@ def create_app(settings=None, inspector=None, db=None):
                              "patchcore": bool(p.patchcore_checkpoint)} for p in load_profiles(settings.data_dir).values()]
             except (ValueError, OSError) as exc:
                 profile_error = str(exc)[:300]
-        return {"status": "online", "model": settings.florence_checkpoint if vision else settings.checkpoint,
-                "engine": "Florence-2" if vision else "Qwen2.5-VL", "model_status": inspector.status,
+        return {"status": "online", "model": ("CLIP ViT-B/32 INT8" if isinstance(inspector, ClipInspector) else
+                settings.florence_checkpoint if vision else settings.checkpoint),
+                "engine": "CLIP" if isinstance(inspector, ClipInspector) else "Florence-2" if vision else "Qwen2.5-VL",
+                "model_status": inspector.status,
                 "profiles": profiles, "profile_error": profile_error,
                 "warning": warning, "blocked": bool(warning and (not settings.allow_low_ram or settings.device == "cuda"))}
 
+    @api.get("/api/products")
+    def products():
+        return [{"id": key, "label": value[0]} for key, value in CATALOG.items() if key != "other"]
+
     @api.post("/api/jobs", status_code=202)
-    async def submit_job(request: Request, mode: Literal["recognize", "inspect"] = "inspect", profile: str | None = None):
-        origin = request.headers.get("origin")
-        allowed = {"http://localhost:5173", "http://127.0.0.1:5173",
-                   "http://localhost:8000", "http://127.0.0.1:8000"}
-        if origin and origin not in allowed:
-            raise HTTPException(403, "Unrecognized dashboard origin.")
+    async def submit_job(request: Request, mode: Literal["recognize", "inspect"] = "inspect",
+                         profile: str | None = None, product: str | None = None,
+                         manufacturer: str | None = None, model_name: str | None = None):
+        override = None
+        if product:
+            if not is_vision(inspector):
+                raise HTTPException(422, "Product selection requires a vision backend.")
+            try:
+                override = confirmed_recognition(product, manufacturer, model_name)
+            except ValueError as exc:
+                raise HTTPException(422, str(exc)) from exc
+        check_origin(request)
         mime = request.headers.get("content-type", "").split(";")[0].lower()
         if mime not in MIME_TYPES:
             raise HTTPException(415, "Send a JPEG, PNG or WEBP image as the request body.")
-        content = bytearray()
-        async for chunk in request.stream():
-            if len(content) + len(chunk) > settings.max_upload_bytes:
-                raise HTTPException(413, "Image exceeds the upload size limit.")
-            content.extend(chunk)
+        content = await read_body(request, settings.max_upload_bytes)
         try:
-            image = await asyncio.to_thread(decode_image, bytes(content), settings.max_upload_bytes)
+            image = await asyncio.to_thread(decode_image, content, settings.max_upload_bytes)
             quality = await asyncio.to_thread(assess_quality, image)
             if quality.status == "unsuitable":
                 raise ValueError("Image is too small to inspect.")
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc
-        if profile and isinstance(inspector, FlorenceInspector):
+        if profile and is_vision(inspector):
             try:
                 if profile not in load_profiles(settings.data_dir):
                     raise ValueError("Unknown inspection profile.")
             except (ValueError, OSError) as exc:
                 raise HTTPException(422, str(exc)[:300]) from exc
-        return {"job_id": jobs.submit(image, mode, profile)}
+        return {"job_id": jobs.submit(image, mode, profile, override)}
 
     @api.get("/api/jobs/{identifier}")
     def job_status(identifier: str):
@@ -182,8 +236,53 @@ def create_app(settings=None, inspector=None, db=None):
     def get_inspection(identifier: str):
         row, _, result = record(identifier)
         return {"id": row["id"], "created_at": row["created_at"], "result": result.model_dump(mode="json"),
+                "report": report_view(result),
                 "image_url": f"/api/inspections/{identifier}/image",
                 "report_url": f"/api/inspections/{identifier}/report"}
+
+    @api.post("/api/inspections/{identifier}/revise", status_code=202)
+    async def revise(identifier: str, request: Request):
+        """Rerun the original product photo. A label close-up is only used for OCR."""
+        check_origin(request)
+        if not is_vision(inspector):
+            raise HTTPException(422, "Product revision requires a vision backend.")
+        body = await read_body(request, 4 * ((settings.max_upload_bytes + 2) // 3) + 16384)
+        try:
+            revision = Revision.model_validate_json(body)
+        except ValueError as exc:
+            raise HTTPException(422, "Invalid product details or label. Check the field lengths.") from exc
+        _, image, previous = await asyncio.to_thread(record, identifier)
+        label = None
+        try:
+            if revision.profile and revision.profile not in load_profiles(settings.data_dir):
+                raise ValueError("Unknown inspection profile.")
+            rec = confirmed_recognition(revision.product)
+            if revision.label:
+                prefix, _, data = revision.label.partition(",")
+                if prefix not in {f"data:{mime};base64" for mime in MIME_TYPES}:
+                    raise ValueError("Choose a JPEG, PNG or WEBP label photo.")
+                label = await asyncio.to_thread(decode_image, base64.b64decode(data, validate=True),
+                                                settings.max_upload_bytes)
+                if min(label.size) < 64:
+                    raise ValueError("The label image is too small to read.")
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)[:200]) from exc
+        original = previous.recognition
+        if revision.product == report_view(previous)["product_id"]:
+            rec.label_status = original.label_status
+            for field in ProductDetails.model_fields:
+                value = getattr(original, field)
+                source = original.sources.get(field, "User entry")
+                if value:
+                    setattr(rec, field, value)
+                    rec.sources[field] = source
+        for field, value in revision.details.model_dump(exclude_unset=True).items():
+            setattr(rec, field, value or None)
+            if value:
+                rec.sources[field] = "User entry"
+            else:
+                rec.sources.pop(field, None)
+        return {"job_id": jobs.submit(image, "inspect", revision.profile, rec, label)}
 
     @api.get("/api/inspections/{identifier}/image")
     def get_image(identifier: str):

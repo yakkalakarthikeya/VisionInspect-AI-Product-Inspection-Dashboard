@@ -32,7 +32,7 @@ class Settings:
     local_files_only: bool = False
     allow_low_ram: bool = False
     max_upload_bytes: int = 20 * 1024 * 1024
-    vision_backend: str = "florence"
+    vision_backend: str = "clip"
     florence_checkpoint: str = "florence-community/Florence-2-base-ft"
     vision_device: str = "cpu"
 
@@ -44,9 +44,9 @@ class Settings:
         vision_device = os.getenv("VISION_DEVICE", "cpu").lower()
         if vision_device not in {"cpu", "cuda", "auto"}:
             raise ValueError("VISION_DEVICE must be cpu, cuda or auto")
-        backend = os.getenv("VISION_BACKEND", "florence").lower()
-        if backend not in {"florence", "qwen"}:
-            raise ValueError("VISION_BACKEND must be florence or qwen")
+        backend = os.getenv("VISION_BACKEND", "clip").lower()
+        if backend not in {"clip", "florence", "qwen"}:
+            raise ValueError("VISION_BACKEND must be clip, florence or qwen")
         def positive(name, default):
             value = int(os.getenv(name, str(default)))
             if value <= 0:

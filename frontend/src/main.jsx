@@ -26,7 +26,7 @@ function Sidebar({ page, navigate, health }) {
     <div className="sidebar-bottom">
       <div className="model-card">
         <span className="model-icon"><Icon name="layers" size={20}/></span>
-        <div><strong>{health?.engine || 'Florence-2'}</strong><small><i className={'dot ' + (health ? 'online' : '')}/> {health?.model_status || 'Service offline'}</small></div>
+        <div><strong>{health?.engine || 'CLIP'}</strong><small><i className={'dot ' + (health ? 'online' : '')}/> {health?.model_status || 'Service offline'}</small></div>
       </div>
       <div className="sidebar-foot">Local inspection workspace</div>
     </div>
@@ -42,7 +42,7 @@ function InsightPanel({ recognition, auto, setAuto, voice, setVoice, busy }) {
     <div className={'identification ' + (recognition ? 'has-result' : '')}>
       {recognition ? <>
         <span className="insight-symbol"><Icon name="box" size={25}/></span>
-        <span className="eyebrow">IDENTIFIED PRODUCT</span>
+        <span className="eyebrow">{recognition.user_confirmed ? 'CONFIRMED PRODUCT' : 'SUGGESTED PRODUCT'}</span>
         <h3>{recognition.product_name}</h3>
         <span className="category-tag">{recognition.category}</span>
         <p className="uncertainty">{recognition.uncertainty}</p>
@@ -64,7 +64,7 @@ function InsightPanel({ recognition, auto, setAuto, voice, setVoice, busy }) {
   </section>
 }
 
-function UploadPanel({ onInspect, busy, online, onError }) {
+function UploadPanel({ onInspect, busy, online, onError, onReset }) {
   const [file, setFile] = useState(null)
   const [preview, setPreview] = useState('')
   const [drag, setDrag] = useState(false)
@@ -76,12 +76,13 @@ function UploadPanel({ onInspect, busy, online, onError }) {
     return () => URL.revokeObjectURL(url)
   }, [file])
   function select(next) {
-    if (!next) return
+    if (!next || busy) return
     if (!['image/jpeg', 'image/png', 'image/webp'].includes(next.type) || next.size > 20 * 1024 * 1024) {
       onError('Choose a JPEG, PNG or WEBP image under 20 MB.')
       return
     }
     onError('')
+    onReset()
     setFile(next)
   }
   return <section className="card camera-card">
@@ -96,13 +97,13 @@ function UploadPanel({ onInspect, busy, online, onError }) {
       </>}
       <input ref={input} type="file" accept="image/jpeg,image/png,image/webp" hidden
         onChange={e => { select(e.target.files[0]); e.target.value = '' }}/>
-      <button className="button secondary" onClick={() => input.current?.click()}>{file ? 'Replace image' : 'Choose image'}</button>
+      <button className="button secondary" disabled={busy} onClick={() => input.current?.click()}>{file ? 'Replace image' : 'Choose image'}</button>
     </div>
     <div className="camera-actions">
       <button className="button primary" disabled={!file || busy || !online} onClick={() => onInspect(file)}>
         <Icon name="scan" size={18}/> Run inspection
       </button>
-      {file && <button className="button secondary" disabled={busy} onClick={() => setFile(null)}>Remove</button>}
+      {file && <button className="button secondary" disabled={busy} onClick={() => { setFile(null); onReset() }}>Remove</button>}
     </div>
   </section>
 }
@@ -110,8 +111,8 @@ function UploadPanel({ onInspect, busy, online, onError }) {
 function Workflow() {
   const steps = [
     ['camera', '01', 'Capture a view', 'Point the camera at a product or choose a photo.'],
-    ['spark', '02', 'Identify & review', 'Florence-2 identifies the product. Configured YOLO and PatchCore models check visible defects.'],
-    ['file', '03', 'Get a report', 'Review the visual grade and download a PDF.'],
+    ['spark', '02', 'Identify & review', 'Review the product match and any signs of visible damage.'],
+    ['file', '03', 'Get a report', 'Add a label photo for manufacturing details and download a PDF.'],
   ]
   return <section className="workflow">
     <div className="workflow-title"><h2>Inspection workflow</h2><span>How it works</span></div>
@@ -130,7 +131,7 @@ function HistoryPanel({ rows, selected, onSelect, error }) {
     </div> : <div className="history-list">{rows.map(row =>
       <button key={row.id} className={'history-row ' + (selected === row.id ? 'active' : '')} onClick={() => onSelect(row.id)}>
         <span><strong>{row.product_name}</strong><small>{row.category} · {new Date(row.created_at).toLocaleString()}</small></span>
-        <span className="category-tag">{row.grade}</span><Icon name="arrow" size={17}/>
+        <span className="category-tag">{row.condition || row.grade}</span><Icon name="arrow" size={17}/>
       </button>)}</div>}
   </section>
 }
@@ -181,7 +182,7 @@ function App() {
     return () => window.speechSynthesis.cancel()
   }, [voice, recognition])
 
-  const startJob = useCallback(async (blob, mode) => {
+  const startJob = useCallback(async (blob, mode, revision = null) => {
     if (running.current) return null
     running.current = true
     setBusy(true); setError(''); setStage('Submitting image')
@@ -190,7 +191,7 @@ function App() {
     try {
       const result = await runImageJob(blob, mode, (message, job) => {
         setStage(message); setProgress(job.progress || null); setElapsed(job.elapsed_seconds || 0)
-      }, abort.signal, mode === 'inspect' ? profile : '')
+      }, abort.signal, mode === 'inspect' ? (revision?.profile ?? profile) : '', revision)
       if (mode === 'recognize') {
         setRecognition(result.recognition)
       } else {
@@ -210,8 +211,13 @@ function App() {
   const recognize = useCallback(blob => startJob(blob, 'recognize'), [startJob])
   const inspect = useCallback(blob => startJob(blob, 'inspect'), [startJob])
 
+  async function confirmProduct(revision) {
+    const job = await startJob(null, 'inspect', revision)
+    if (job?.inspection_id && page === 'history') await openHistory(job.inspection_id)
+  }
+
   function navigate(next) {
-    setPage(next); setError(''); setHistoryRecord(null)
+    setPage(next); setError(''); setHistoryRecord(null); setRecord(null); setRecognition(null)
   }
   async function openHistory(id) {
     setError('')
@@ -236,14 +242,14 @@ function App() {
           <strong>Model setup needs attention</strong><span>{health.warning}</span>
           <small>See the Windows setup in the project README. Restart the backend after changing PyTorch.</small>
         </div>}
-        {page !== 'history' && health?.engine === 'Florence-2' && <div className="profile-panel">
+        {page !== 'history' && ['CLIP', 'Florence-2'].includes(health?.engine) && (!!health.profiles?.length || health.profile_error) && <div className="profile-panel">
           <label htmlFor="inspection-profile">Defect inspection profile</label>
           <select id="inspection-profile" value={profile} onChange={e => setProfile(e.target.value)} disabled={busy}>
             <option value="">Automatic matching</option>
             {(health.profiles || []).map(p => <option key={p.id} value={p.id}>{p.label}</option>)}
           </select>
           <small>{health.profile_error || (!health.profiles?.length
-            ? 'Product recognition is ready after model download. Configure defect profiles using the README to enable damage checks.'
+            ? 'No trained profiles installed. CLIP can flag possible visible damage without a profile.'
             : 'Select the matching product profile for YOLO and PatchCore checks.')}</small>
         </div>}
         {busy && <div className="job-status" role="status">
@@ -256,13 +262,13 @@ function App() {
           <div className="workspace-grid">
             {page === 'live' ? <CameraPanel busy={busy} online={!!health && !health.blocked} onRecognize={recognize} onInspect={inspect}
               auto={auto} setAuto={setAuto} onError={setError}/> :
-              <UploadPanel onInspect={inspect} busy={busy} online={!!health && !health.blocked} onError={setError}/>}
+              <UploadPanel onReset={() => { setRecord(null); setRecognition(null) }} onInspect={inspect} busy={busy} online={!!health && !health.blocked} onError={setError}/>}
             <InsightPanel recognition={recognition} auto={auto} setAuto={setAuto} voice={voice} setVoice={setVoice} busy={busy}/>
           </div>
-          {record ? <ResultPanel record={record}/> : <Workflow/>}
+          {record ? <ResultPanel record={record} onConfirm={confirmProduct} busy={busy} health={health}/> : <Workflow/>}
         </> : <>
           <HistoryPanel rows={rows} selected={historyRecord?.id} onSelect={openHistory} error={historyError}/>
-          <ResultPanel record={historyRecord}/>
+          <ResultPanel record={historyRecord} onConfirm={confirmProduct} busy={busy} health={health}/>
         </>}
         <footer className="page-footer"><Icon name="shield" size={15}/> Visual assessment only. Verify functionality and unseen surfaces separately.</footer>
       </div>

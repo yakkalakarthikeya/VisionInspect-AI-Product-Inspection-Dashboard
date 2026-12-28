@@ -24,4 +24,11 @@ def category_group(category: str, product_name: str = "") -> str:
 
 
 def inspection_criteria(category: str, product_name: str = "") -> list[str]:
+    if "cable" in product_name.lower():
+        return ["Connector housings", "Strain relief at both ends", "Insulation splits", "Exposed wiring"]
+    if "laptop" in product_name.lower():
+        return ["Display and bezel", "Hinges", "Keyboard and trackpad", "Casing and ports"]
+    if any(term in product_name.lower() for term in ("power adapter", "wall charger")):
+        return ["Plug pins and alignment", "Outer casing cracks or chips", "Connector opening if visible",
+                "Cable strain relief if present", "Surface marks and discoloration"]
     return list(CHECKLISTS.get(category_group(category, product_name), GENERAL))

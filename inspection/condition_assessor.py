@@ -42,7 +42,8 @@ def assess_condition(recognition: Recognition, analysis: Analysis, quality: Qual
         if key in seen:
             continue
         seen.add(key)
-        weight = 1.15 if any(area in defect.location.lower() for area in CRITICAL_AREAS.get(group, ())) else 1
+        area_text = (defect.name + " " + defect.location).lower()
+        weight = 1.15 if any(area in area_text for area in CRITICAL_AREAS.get(group, ())) else 1
         score -= DEDUCTIONS[defect.severity] * weight
     grade = "Excellent" if score >= 95 else "Good" if score >= 80 else "Fair" if score >= 55 else "Poor"
     if quality.status == "warning" and grade == "Excellent":

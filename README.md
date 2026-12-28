@@ -1,14 +1,31 @@
 # Product Inspector
 
-A React dashboard and local FastAPI service for visual product inspection. The default pipeline uses Florence-2 for product recognition, a product-specific YOLO detector for known defects, and PatchCore for anomaly maps against normal reference images.
+A React dashboard and local FastAPI service for visual product inspection. The default recognizer uses quantized CLIP on CPU to rank products from a configurable catalog. Product-specific YOLO detectors check known defects and PatchCore produces anomaly maps using normal reference images.
 
 ## What works immediately
 
-After the Florence-2 model downloads, upload a photo or start the camera to identify visible products and show a caption. Defect inspection requires a matching trained profile. Without one, the report explains what is missing and leaves the grade unassessed.
+Upload a product photo or choose **Inspect frame** to generate a report. Live scanning only suggests product types. Full inspections read label text locally, check for possible damage and save the results. Open **Confirm product, scan a label or edit details** to correct the product selection or add a sharper label photo. The app saves the revised inspection as a separate record. Previous reports can be rechecked the same way.
+
+### Product and manufacturing details
+
+The report distinguishes brand, manufacturer, model, manufacturing country, manufacture date, batch or lot and specifications. RapidOCR looks for printed markings such as “Made in India”, “Model”, “MFG Date” and “Output”. A brand name, company address or assembly location alone cannot establish the manufacturing country. Each populated field shows its source. Check the readings before relying on them, especially small or rotated text. Supported English label formats and recognizable wordmarks are defined in `inspection/product_label.py`. The overview describes the product type, not verified specifications for a particular model.
+
+Use a close-up of the label on the same unit. The original photo is always used for damage checks. Only extracted fields and their sources are saved from the close-up. Manual edits take precedence. Avoid uploading unrelated private information. All inspection records and product photos are stored locally.
+
+### Damage screening
+
+The default CLIP backend compares intact and damaged descriptions on two passes over the same photograph. It checks display damage, damaged cables, damaged adapters, torn material or general surface damage based on the selected type. For screens, it also looks for converging lines and can mark a possible impact area. These are preliminary indicators. Graphics, patterns and glare can produce false alarms. Small defects, hidden areas and unfamiliar products may be missed. The similarity thresholds are heuristic and have no calibrated accuracy guarantee.
+
+Preliminary checks never assign a grade. Use a trained profile for specific defects, severity and a visual grade. Confirm the suggested product to run the matching profile. If a profile fails, check the inspection notes. A flagged reference comparison appears as a finding for review. A negative screening result cannot establish that an item is safe or functional.
 
 ## Start on Windows
 
-From the project directory, stop the old Python server with Ctrl+C. The vision environment prepared for this workspace is `.venv-vision`.
+From the project directory, stop the old Python server with Ctrl+C. The vision environment prepared for this workspace is `.venv-vision`. Install the updated dependencies and download the CLIP encoders if needed.
+
+```powershell
+.\.venv-vision\Scripts\python.exe -m pip install -r requirements-vision.txt
+.\.venv-vision\Scripts\python.exe -m scripts.download_clip
+```
 
 ```powershell
 .\.venv-vision\Scripts\python.exe -m uvicorn app:app --host 127.0.0.1 --port 8000
@@ -22,13 +39,15 @@ npm.cmd --prefix frontend run dev
 
 Open http://127.0.0.1:5173 . For a single-server setup, run `npm.cmd --prefix frontend run build` and open http://127.0.0.1:8000 .
 
-The first recognition downloads Florence-2 from Hugging Face. A resumable, checksum-verified download is also available before starting
+The CLIP downloader verifies the encoder checksums and reuses completed download ranges. The server warms the model in the background and caches product text embeddings. The first startup may take longer. CLIP scores rank the fixed catalog and are not calibrated probabilities. Edit `models/product_catalog.py` to extend the catalog.
+
+Florence-2 remains available as an optional backend
 
 ```powershell
 .\.venv-vision\Scripts\python.exe -m scripts.download_florence
 ```
 
-CPU is the default to leave GPU memory available. Set `$env:VISION_DEVICE = "cuda"` before starting to try CUDA. A slow first run can include model download and loading. Camera access requires localhost or HTTPS.
+Set `$env:VISION_BACKEND = "florence"` to use Florence-2 after downloading it. Florence and the defect models support `$env:VISION_DEVICE = "cuda"` if compatible CUDA is available. CLIP uses the CPU execution provider. Camera access requires localhost or HTTPS.
 
 ## Fresh Python setup
 

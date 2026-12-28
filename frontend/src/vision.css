@@ -2,7 +2,71 @@
 .profile-panel label { font-weight: 600; font-size: 14px; }
 .profile-panel select { font: inherit; padding: 7px 12px; border: 1px solid var(--line); border-radius: 7px; background: white; color: var(--ink); }
 .profile-panel small { color: var(--muted); flex-basis: 100%; }
-.result-overview .evidence-photo { display: block; flex: 0 0 190px; width: 190px; max-height: 190px; object-fit: contain; background: #eff4f7; border-radius: 10px; }
-.anomaly-view img { max-width: min(100%, 500px); max-height: 360px; object-fit: contain; border-radius: 8px; }
-.inspection-notes p { margin: 4px 0; }
-@media (max-width: 700px) { .result-overview .evidence-photo { width: 100%; flex-basis: auto; } }
+
+.dossier { --navy: #142b3b; --quiet: #526b7b; overflow-wrap: anywhere; }
+.dossier-bar { display: flex; align-items: center; gap: 14px; padding: 18px 26px; background: var(--navy); color: #fff; }
+.dossier-bar > svg { color: #53debe; }
+.dossier-bar h2 { font-size: 19px; letter-spacing: -.4px; }
+.dossier-bar small { color: #bed4e1; font-size: 12px; }
+.dossier-bar .report-download { background: #fff; color: var(--navy); font-size: 13px; }
+.dossier-body { padding: clamp(16px, 2.4vw, 32px); }
+.dossier-body p, .dossier-body figcaption { font-size: 14px; line-height: 1.6; color: var(--quiet); margin: 6px 0; }
+.report-hero { display: grid; grid-template-columns: 31% 1fr; background: #f3f7f9; border-radius: 12px; overflow: hidden; }
+.report-photo { display: grid; place-items: center; background: #e6edf0; padding: 12px; }
+.report-photo img, .report-photo svg { display: block; width: 100%; height: 225px; object-fit: contain; }
+.report-intro { align-self: center; padding: clamp(16px, 2.5vw, 34px); }
+.report-intro h3 { margin-top: 7px; font-size: clamp(24px, 2.65vw, 36px); letter-spacing: -1px; line-height: 1.14; }
+.report-intro .eyebrow { text-transform: uppercase; }
+.dossier small { line-height: 1.5; }
+.report-intro small { display: block; color: var(--quiet); margin-top: 10px; }
+.verdict { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 8px; font-size: 16px; font-weight: 650; margin-top: 8px; color: var(--navy); }
+.verdict::before { content: ''; width: 9px; height: 9px; border-radius: 50%; background: currentColor; }
+.verdict.alert { color: #a83a23; background: transparent; padding: 0; border: 0; }
+.verdict.review, .dossier .quality-note { color: #8d550d; }
+.verdict.clear { color: #08776a; }
+.verdict span { font-size: 13px; margin-left: 6px; }
+.report-divider { display: flex; align-items: center; gap: 11px; letter-spacing: -.45px; font-size: 18px; margin: 25px 0 12px; }
+.report-divider span { color: var(--teal); font-size: 12px; font-variant-numeric: tabular-nums; }
+.product-grid { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); margin: 0 0 12px; column-gap: 25px; }
+.product-grid div { border-bottom: 1px solid var(--line); padding: 10px 0; }
+.product-grid dt { color: var(--quiet); font-size: 12px; }
+.product-grid dd { margin: 4px 0 0; font-size: 16px; font-weight: 600; }
+.product-grid .unknown { color: #5a6f80; font-weight: 400; }
+.product-grid small { color: var(--teal); }
+.product-review { margin-top: 15px; border: 1px solid #cde4df; border-radius: 10px; }
+.product-review summary, .scope-details summary { cursor: pointer; color: var(--teal); font-size: 14px; font-weight: 650; }
+.product-review summary { display: flex; align-items: center; gap: 9px; padding: 13px 16px; }
+.product-review summary::after { content: '+'; font-size: 18px; margin-left: auto; }
+.product-review[open] summary::after { content: '−'; }
+.product-review form { padding: 0 16px 16px; }
+.review-grid { display: grid; gap: 14px; grid-template-columns: repeat(2, minmax(0,1fr)); margin: 16px 0; }
+.review-grid label { display: grid; gap: 6px; font-size: 13px; font-weight: 600; color: var(--ink); }
+.review-grid input, .review-grid select { width: 100%; min-width: 0; font: inherit; font-weight: 400; border-radius: 7px; padding: 10px; border: 1px solid #c9d7df; color: var(--ink); background: white; }
+.review-grid input:focus-visible, .review-grid select:focus-visible, .dossier summary:focus-visible { outline: 2px solid var(--teal); }
+.product-review .primary { margin-top: 10px; }
+.product-review [role=alert] { color: #a83a23; }
+.candidate-list { display:flex; flex-wrap:wrap; gap: 8px; margin-top: 12px; }
+.candidate-list button { font-size: 13px; border: 1px solid var(--line); background: white; border-radius: 8px; padding: 8px 12px; color: var(--navy); }
+.candidate-list [aria-pressed=true] { border-color: var(--teal); color: var(--teal); background: #eef9f7; }
+.damage-finding { display: flex; align-items: center; gap: 20px; background: #f5f8fa; padding: 16px; margin: 10px 0; border-radius: 10px; }
+.damage-finding svg { width: 135px; height: 135px; border-radius: 6px; }
+.damage-finding h4 { margin: 3px 0; font-size: 18px; }
+.damage-finding small { color: var(--quiet); }
+.damage-finding small:first-child, .next-action small { font-size: 10px; font-weight: 700; letter-spacing: 1px; text-transform: uppercase; }
+.next-action { display: flex; gap: 12px; background: #eef8f6; padding: 14px 16px; margin-top: 14px; border-left: 3px solid var(--teal); color: var(--teal); }
+.next-action strong { display: block; color: var(--ink); font-size: 14px; line-height: 1.5; margin-top: 3px; }
+.scope-line { color: var(--ink); font-size: 14px; font-weight: 600; }
+.scope-details { margin: 14px 0 0; }
+.anomaly-view { margin: 18px 0; }
+.anomaly-view img { max-width: 100%; max-height: 370px; border-radius: 8px; }
+@media (max-width: 700px) {
+  .report-hero, .review-grid { grid-template-columns: 1fr; }
+  .dossier-bar { padding: 16px; gap: 10px; flex-wrap: wrap; }
+  .dossier-bar .report-download { margin-left: 0; }
+  .damage-finding { align-items: start; flex-direction: column; gap: 10px; }
+  .report-photo img, .report-photo svg { height: 195px; }
+  .product-grid { column-gap: 12px; }
+  .product-grid dd { font-size: 14px; }
+  .history-row { flex-wrap: wrap; }
+  .history-row .category-tag { white-space: normal; }
+}

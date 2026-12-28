@@ -25,11 +25,35 @@ class Box(Contract):
         return self
 
 
-class Recognition(Contract):
+class ProductCandidate(Contract):
+    id: str
+    label: str
+    similarity: float
+
+
+class ProductDetails(Contract):
+    brand: str | None = Field(default=None, max_length=120)
+    manufacturer: str | None = Field(default=None, max_length=120)
+    model_name: str | None = Field(default=None, max_length=120)
+    made_in: str | None = Field(default=None, max_length=120)
+    manufactured_on: str | None = Field(default=None, max_length=80)
+    batch: str | None = Field(default=None, max_length=100)
+    specifications: str | None = Field(default=None, max_length=320)
+
+
+class Recognition(ProductDetails):
     product_name: str = Field(min_length=1, max_length=200)
     category: str = Field(min_length=1, max_length=100)
     visible_components: list[str] = Field(max_length=30)
     uncertainty: str = Field(min_length=1, max_length=1000)
+    candidates: list[ProductCandidate] = Field(default_factory=list, max_length=5)
+    needs_confirmation: bool = False
+    user_confirmed: bool = False
+    method: str = ""
+    product_id: str | None = None
+    sources: dict[str, Literal["Product photo", "Label photo", "User entry"]] = Field(default_factory=dict)
+    label_status: Literal["not_scanned", "unavailable", "read", "unreadable"] = "not_scanned"
+    product_overview: str = Field(default="", max_length=1000)
 
 
 class Defect(Contract):
@@ -96,3 +120,5 @@ class InspectionResult(Contract):
     model_config_used: dict
     elapsed_seconds: float
     visualizations: list[Visualization] = Field(default_factory=list)
+    screening: Literal["not_run", "flagged", "no_signal", "limited", "unavailable"] = "not_run"
+    next_step: str = ""
