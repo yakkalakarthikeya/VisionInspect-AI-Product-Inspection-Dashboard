@@ -29,6 +29,9 @@ export function CameraPanel({ busy, online, onRecognize, onInspect, auto, setAut
   const [stream, setStream] = useState(null)
   const [ready, setReady] = useState(false)
   const [starting, setStarting] = useState(false)
+  const [angles, setAngles] = useState([])
+  const picker = useRef(null)
+  const liveAvailable = !!navigator.mediaDevices?.getUserMedia
 
   useEffect(() => {
     mounted.current = true
@@ -86,7 +89,7 @@ export function CameraPanel({ busy, online, onRecognize, onInspect, auto, setAut
   }), [])
 
   useEffect(() => {
-    if (!stream || !ready || !auto || busy || !online) return
+    if (!stream || !ready || !auto || busy || !online || angles.length) return
     const timer = setTimeout(async () => {
       try {
         const blob = await capture()
@@ -99,29 +102,73 @@ export function CameraPanel({ busy, online, onRecognize, onInspect, auto, setAut
       }
     }, lastScan.current ? Math.max(500, 15000 - (Date.now() - lastScan.current)) : 500)
     return () => clearTimeout(timer)
-  }, [stream, ready, auto, busy, online, capture, onRecognize, onError, setAuto])
+  }, [stream, ready, auto, busy, online, angles.length, capture, onRecognize, onError, setAuto])
 
   async function inspectFrame() {
     try { await onInspect(await capture()) } catch (error) { onError(error.message) }
   }
+  function addAngle(photo) {
+    if (!photo) return
+    if (!['image/jpeg', 'image/png', 'image/webp'].includes(photo.type)) {
+      onError('Choose a JPEG, PNG or WEBP photo.')
+      return
+    }
+    if (angles.reduce((size, angle) => size + angle.size, photo.size) > 20 * 1024 ** 2) {
+      onError('Use up to 20 MB of photos combined.')
+      return
+    }
+    onError('')
+    setAngles(previous => previous.length < 4 ? [...previous, photo] : previous)
+  }
+  async function captureAngle() {
+    try { addAngle(await capture()) } catch (error) { onError(error.message) }
+  }
   return <section className="card camera-card">
     <div className="card-heading">
       <div className="heading-icon"><Icon name="camera"/></div>
-      <div><h2>Camera feed</h2><p>Live view of the product</p></div>
+      <div><h2>Camera inspection</h2><p>Start with a full view. Add up to four angles of the same product.</p></div>
       <span className={'feed-state ' + (stream ? 'live' : '')}><i/>{stream ? 'Live' : 'Standby'}</span>
     </div>
-    <div className={'viewport ' + (stream ? 'viewport-live' : '')}>
+    {liveAvailable && <div className={'viewport ' + (stream ? 'viewport-live' : '')}>
       {stream ? <video ref={video} muted playsInline onLoadedData={() => setReady(true)}/> : <CameraPlaceholder/>}
       {stream && <span className="video-badge"><i/> CAMERA ACTIVE</span>}
-    </div>
+    </div>}
+    {!liveAvailable && <p className="action-hint">Use your device’s camera to take a photo at each angle. Streaming preview requires HTTPS or localhost.</p>}
     <div className="camera-actions">
       {stream ? <>
         <button className="button secondary" onClick={stopCamera}><Icon name="stop" size={17}/> Stop camera</button>
-        <button className="button primary" onClick={inspectFrame} disabled={!ready || busy || !online}><Icon name="scan" size={18}/> Inspect frame</button>
-      </> : <button className="button primary" onClick={startCamera} disabled={starting}>
+        <button className="button secondary" onClick={captureAngle} disabled={!ready || busy || angles.length >= 4}>Capture angle</button>
+        {!angles.length && <button className="button primary" onClick={inspectFrame} disabled={!ready || busy || !online}>Inspect frame</button>}
+      </> : liveAvailable && <button className="button primary" onClick={startCamera} disabled={starting}>
         <Icon name="camera" size={18}/> {starting ? 'Starting camera…' : 'Start camera'}
       </button>}
-      <span className="action-hint">{stream ? 'Capture the current view for a full report' : 'Browser permission required'}</span>
+      {!liveAvailable && <>
+        <input type="file" ref={picker} accept="image/*" capture="environment" hidden
+          onChange={event => { addAngle(event.target.files[0]); event.target.value = '' }}/>
+        <button className="button secondary" disabled={busy || angles.length >= 4} onClick={() => picker.current?.click()}>
+          <Icon name="camera" size={18}/> Take angle photo
+        </button>
+      </>}
+      {!!angles.length && <button className="button primary" disabled={busy || !online}
+        onClick={() => onInspect(angles)}>Inspect {angles.length === 1 ? '1 photo' : `all ${angles.length} angles`}</button>}
     </div>
+    {!!angles.length && <ul className="angle-list" aria-label="Captured angles">
+      {angles.map((photo, index) => <AnglePreview key={index} photo={photo} index={index} busy={busy}
+        onRemove={() => setAngles(previous => previous.filter((_, position) => position !== index))}/>)}
+    </ul>}
   </section>
+}
+
+function AnglePreview({ photo, index, busy, onRemove }) {
+  const [url, setUrl] = useState('')
+  useEffect(() => {
+    const preview = URL.createObjectURL(photo)
+    setUrl(preview)
+    return () => URL.revokeObjectURL(preview)
+  }, [photo])
+  return <li>
+    {url && <img src={url} alt={`Angle ${index + 1}`}/>}
+    <button type="button" className="button secondary" disabled={busy} onClick={onRemove}
+      aria-label={`Remove angle ${index + 1}`}>Remove</button>
+  </li>
 }

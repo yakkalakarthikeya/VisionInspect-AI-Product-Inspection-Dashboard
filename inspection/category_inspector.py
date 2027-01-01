@@ -28,6 +28,8 @@ def inspection_criteria(category: str, product_name: str = "") -> list[str]:
         return ["Connector housings", "Strain relief at both ends", "Insulation splits", "Exposed wiring"]
     if "laptop" in product_name.lower():
         return ["Display and bezel", "Hinges", "Keyboard and trackpad", "Casing and ports"]
+    if any(term in product_name.lower() for term in ("phone", "tablet")) and "headphone" not in product_name.lower():
+        return ["Front glass and display", "Screen-to-frame fit", "Back cover and exposed parts", "Ports and buttons"]
     if any(term in product_name.lower() for term in ("power adapter", "wall charger")):
         return ["Plug pins and alignment", "Outer casing cracks or chips", "Connector opening if visible",
                 "Cable strain relief if present", "Surface marks and discoloration"]

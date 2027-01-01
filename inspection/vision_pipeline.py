@@ -116,10 +116,10 @@ def inspect_vision_image(image, inspector, settings, profile_id=None, on_stage=l
             screening, action = "limited", "Retake the photo in even light with the product in focus."
         else:
             try:
-                screening, candidate, action = inspector.screen_damage(image, recognition)
-                if candidate:
-                    defects.append(candidate.defect)
-                    findings.append(candidate)
+                screening, candidates, action = inspector.screen_damage(image, recognition)
+                if candidates:
+                    defects.extend(candidate.defect for candidate in candidates)
+                    findings.extend(candidates)
                     complete = False
             except Exception:
                 log.exception("Preliminary damage screening failed")

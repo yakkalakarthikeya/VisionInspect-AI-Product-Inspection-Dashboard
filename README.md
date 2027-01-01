@@ -39,6 +39,36 @@ npm.cmd --prefix frontend run dev
 
 Open http://127.0.0.1:5173 . For a single-server setup, run `npm.cmd --prefix frontend run build` and open http://127.0.0.1:8000 .
 
+### Share on the same Wi-Fi
+
+For live camera preview on a phone, use the HTTPS option. The dashboard stays on the Wi-Fi address and does not use a public tunnel.
+
+```powershell
+.\.venv-vision\Scripts\python.exe -m scripts.share_wifi --https
+```
+
+Transfer only the printed `Product-Inspector-Root.cer` file to your phone using a trusted transfer method, such as USB or an account you control. Never transfer `server-key.pem`. Install the certificate as a CA certificate. On iPhone, install the downloaded profile under Settings > General > VPN & Device Management, then enable full trust under Settings > General > About > Certificate Trust Settings. On Android, search Settings for **Install a certificate** and choose **CA certificate**. Managed phones may restrict installation. Open the printed HTTPS address in your browser, allow camera access, and use **Live inspection → Start camera → Capture angle**. Select **Inspect all angles** for one report. A new Wi-Fi address or an expired certificate requires trusting the replacement printed by the launcher.
+
+For ordinary photo capture and upload without certificate setup, use HTTP as described below.
+
+Build the React dashboard and run the Wi-Fi server in the project terminal.
+
+```powershell
+.\.venv-vision\Scripts\python.exe -m scripts.share_wifi
+```
+
+Open the printed address from a device on the same Wi-Fi. Use **Take photo** or choose an image from your device. Each browser session has its own inspections, and the local dashboard keeps its own history. Keep the laptop awake while using the Wi-Fi address. If the network separates connected devices, use a network that allows devices to connect to each other.
+
+If the address works on the laptop but another device cannot connect, check Windows Firewall. An administrator can add a rule for this app and the current Wi-Fi subnet. Run the following in an **Administrator PowerShell** terminal opened in the project folder.
+
+```powershell
+$wifi = Get-NetIPAddress -InterfaceAlias 'Wi-Fi' -AddressFamily IPv4 -AddressState Preferred | Select-Object -First 1
+$profile = (Get-NetConnectionProfile -InterfaceAlias 'Wi-Fi').NetworkCategory
+if ($profile -eq 'DomainAuthenticated') { $profile = 'Domain' }
+$pythonPath = & .\.venv-vision\Scripts\python.exe -c "import sys; print(sys._base_executable)"
+New-NetFirewallRule -Name 'ProductInspectorWiFi8000' -DisplayName 'Product Inspector Wi-Fi' -Direction Inbound -Action Allow -Protocol TCP -LocalPort 8000 -LocalAddress $wifi.IPAddress -RemoteAddress LocalSubnet4 -InterfaceAlias 'Wi-Fi' -Profile $profile -Program $pythonPath
+```
+
 The CLIP downloader verifies the encoder checksums and reuses completed download ranges. The server warms the model in the background and caches product text embeddings. The first startup may take longer. CLIP scores rank the fixed catalog and are not calibrated probabilities. Edit `models/product_catalog.py` to extend the catalog.
 
 Florence-2 remains available as an optional backend

@@ -36,7 +36,7 @@ class DatabaseManager:
             raise ValueError("Invalid stored image reference")
         return self.uploads / ref
 
-    def save(self, image: Image.Image, result: InspectionResult) -> str:
+    def save(self, image: Image.Image, result: InspectionResult, owner: str | None = None) -> str:
         identifier = uuid4().hex
         ref = identifier + ".png"
         path = self._image_path(ref)
@@ -51,12 +51,14 @@ class DatabaseManager:
                 db.executemany("INSERT INTO findings VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                     [(identifier, i, f.defect.name, f.defect.location, f.defect.severity,
                       f.defect.evidence, f.verdict, f.review_note) for i, f in enumerate(result.findings)])
+                if owner is not None:
+                    db.execute("INSERT INTO inspection_owners VALUES (?, ?)", (identifier, owner))
         except Exception:
             path.unlink(missing_ok=True)
             raise
         return identifier
 
-    def list_inspections(self, limit: int = 100) -> list[dict]:
+    def list_inspections(self, limit: int = 100, owner: str | None = None) -> list[dict]:
         with self.connection() as db:
             rows = db.execute("""SELECT id, created_at, product_name, category, grade,
                                  CASE
@@ -67,12 +69,16 @@ class DatabaseManager:
                                    WHEN json_extract(result_json,'$.screening')='no_signal' THEN 'No obvious damage flagged'
                                    WHEN grade='Insufficient Evidence' THEN 'Ungraded'
                                    ELSE grade END AS condition
-                                 FROM inspections ORDER BY created_at DESC LIMIT ?""", (limit,)).fetchall()
+                                 FROM inspections WHERE ? IS NULL OR id IN
+                                   (SELECT inspection_id FROM inspection_owners WHERE owner = ?)
+                                 ORDER BY created_at DESC LIMIT ?""", (owner, owner, limit)).fetchall()
         return [dict(row) for row in rows]
 
-    def get(self, identifier: str) -> tuple[dict, Image.Image, InspectionResult]:
+    def get(self, identifier: str, owner: str | None = None) -> tuple[dict, Image.Image, InspectionResult]:
         with self.connection() as db:
-            row = db.execute("SELECT * FROM inspections WHERE id = ?", (identifier,)).fetchone()
+            row = db.execute("""SELECT * FROM inspections WHERE id = ? AND (? IS NULL OR EXISTS
+                (SELECT 1 FROM inspection_owners WHERE inspection_id = inspections.id AND owner = ?))""",
+                (identifier, owner, owner)).fetchone()
         if row is None:
             raise KeyError("Inspection not found")
         with Image.open(self._image_path(row["image_ref"])) as image:

@@ -122,3 +122,5 @@ class InspectionResult(Contract):
     visualizations: list[Visualization] = Field(default_factory=list)
     screening: Literal["not_run", "flagged", "no_signal", "limited", "unavailable"] = "not_run"
     next_step: str = ""
+    # Pixel rectangles (x, y, width, height) in the stored contact sheet.
+    view_rects: list[tuple[int, int, int, int]] = Field(default_factory=list, max_length=4)

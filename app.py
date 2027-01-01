@@ -1,9 +1,12 @@
 """Local FastAPI service for the React product inspection dashboard."""
 import asyncio
 import base64
+import re
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from io import BytesIO
+from ipaddress import ip_address
+from secrets import token_urlsafe
 from threading import Lock
 from time import monotonic
 from typing import Literal
@@ -11,10 +14,12 @@ from uuid import uuid4
 
 from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.staticfiles import StaticFiles
+from starlette.middleware.gzip import GZipMiddleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from config import ROOT, Settings
 from database.db_manager import DatabaseManager
 from inspection.inspection_pipeline import inspect_image
+from inspection.multiple_views import combine_views
 from models.qwen_inspector import QwenInspector
 from models.florence_inspector import FlorenceInspector
 from models.clip_inspector import ClipInspector, confirmed_recognition
@@ -32,6 +37,7 @@ from utils.logging_utils import get_logger
 
 log = get_logger(__name__)
 MIME_TYPES = {"image/jpeg", "image/png", "image/webp"}
+SESSION_COOKIE = "inspection_wifi_session"
 
 
 class Revision(Contract):
@@ -41,10 +47,38 @@ class Revision(Contract):
     label: str | None = None
 
 
-def check_origin(request):
+class Angles(Contract):
+    images: list[str]
+
+
+def decode_angles(body, max_bytes):
+    payload = Angles.model_validate_json(body)
+    if not 2 <= len(payload.images) <= 4:
+        raise ValueError("Choose two to four views of the same product.")
+    images = []
+    total = 0
+    for encoded in payload.images:
+        prefix, _, data = encoded.partition(",")
+        if prefix not in {f"data:{mime};base64" for mime in MIME_TYPES}:
+            raise ValueError("Choose JPEG, PNG or WEBP photos.")
+        raw = base64.b64decode(data, validate=True)
+        total += len(raw)
+        if total > max_bytes:
+            raise ValueError("The photos must be under 20 MB combined.")
+        photo = decode_image(raw, max_bytes)
+        photo.thumbnail((1600, 1600))
+        if assess_quality(photo).status == "unsuitable":
+            raise ValueError("One of the photos is too small to inspect.")
+        images.append(photo)
+    return images
+
+
+def check_origin(request, wifi_origin=None):
     origin = request.headers.get("origin")
     allowed = {"http://localhost:5173", "http://127.0.0.1:5173",
                "http://localhost:8000", "http://127.0.0.1:8000"}
+    if wifi_origin:
+        allowed = {wifi_origin}
     if origin and origin not in allowed:
         raise HTTPException(403, "Unrecognized dashboard origin.")
 
@@ -71,7 +105,7 @@ class JobManager:
         self.jobs = {}
         self.active = None
 
-    def submit(self, image, mode, profile_id=None, recognition_override=None, label_image=None):
+    def submit(self, image, mode, profile_id=None, recognition_override=None, label_image=None, owner=None):
         with self.lock:
             if self.active is not None:
                 raise HTTPException(409, "The model is busy. Try again when the current job finishes.")
@@ -79,12 +113,12 @@ class JobManager:
             self.jobs = {key: value for key, value in self.jobs.items() if now - value["updated"] < 1800}
             identifier = uuid4().hex
             self.jobs[identifier] = {"id": identifier, "mode": mode, "state": "queued",
-                                     "stage": "Waiting for model", "updated": now, "started": now}
+                                     "stage": "Waiting for model", "updated": now, "started": now, "owner": owner}
             self.active = identifier
-            self.executor.submit(self._run, identifier, image, mode, profile_id, recognition_override, label_image)
+            self.executor.submit(self._run, identifier, image, mode, profile_id, recognition_override, label_image, owner)
             return identifier
 
-    def _run(self, identifier, image, mode, profile_id, recognition_override, label_image):
+    def _run(self, identifier, image, mode, profile_id, recognition_override, label_image, owner):
         def stage(message):
             with self.lock:
                 self.jobs[identifier].update(state="running", stage=message, updated=monotonic())
@@ -98,31 +132,43 @@ class JobManager:
                 recognition = recognition_override or self.inspector.recognize(image)
                 result = {"recognition": recognition.model_dump(), "quality": quality.model_dump()}
             else:
-                if is_vision(self.inspector):
-                    inspection = inspect_vision_image(image, self.inspector, self.settings, profile_id, on_stage=stage,
-                                                      recognition_override=recognition_override, label_image=label_image)
-                else:
-                    inspection = inspect_image(image, self.inspector, self.settings, on_stage=stage)
+                views = image if isinstance(image, list) else [image]
+                results = []
+                for index, view in enumerate(views):
+                    def view_stage(message):
+                        stage(f"Angle {index + 1}/{len(views)} · {message}" if len(views) > 1 else message)
+
+                    if is_vision(self.inspector):
+                        override = recognition_override
+                        if index and not override and results[0].recognition.product_id not in (None, "other"):
+                            override = results[0].recognition
+                        results.append(inspect_vision_image(
+                            view, self.inspector, self.settings, profile_id, on_stage=view_stage,
+                            recognition_override=override, label_image=label_image if not index else None))
+                    else:
+                        results.append(inspect_image(view, self.inspector, self.settings, on_stage=view_stage))
+                image, inspection = combine_views(views, results) if len(views) > 1 else (views[0], results[0])
                 stage("Saving inspection")
-                record_id = self.db.save(image, inspection)
+                record_id = self.db.save(image, inspection, owner=owner)
                 result = {"inspection_id": record_id}
             with self.lock:
                 self.jobs[identifier].update(state="completed", stage="Complete", result=result, updated=monotonic())
         except Exception as exc:
             log.exception("Inspection job failed")
             with self.lock:
-                self.jobs[identifier].update(state="failed", stage="Failed", error=str(exc)[:500],
+                error = "The inspection could not finish. Try again with a clear product photo." if owner else str(exc)[:500]
+                self.jobs[identifier].update(state="failed", stage="Failed", error=error,
                                              updated=monotonic())
         finally:
             with self.lock:
                 self.active = None
 
-    def get(self, identifier):
+    def get(self, identifier, owner=None):
         with self.lock:
             job = self.jobs.get(identifier)
-            if job is None:
+            if job is None or job["owner"] != owner:
                 raise HTTPException(404, "Job not found or expired.")
-            result = {key: value for key, value in job.items() if key not in {"updated", "started"}}
+            result = {key: value for key, value in job.items() if key not in {"updated", "started", "owner"}}
             result["elapsed_seconds"] = round(monotonic() - job["started"], 1)
         if result["state"] == "running" and result["stage"] == "Loading Qwen if needed":
             progress = download_progress(self.settings.florence_checkpoint if isinstance(self.inspector, FlorenceInspector) else self.settings.checkpoint)
@@ -142,7 +188,11 @@ def create_app(settings=None, inspector=None, db=None):
     if is_vision(inspector):
         from models.vision_cache import configure_vision_cache
         configure_vision_cache(settings.data_dir)
-    db = db or DatabaseManager(settings.data_dir)
+    wifi = settings.wifi_interface
+    def wifi_origin(request):
+        return f"{request.url.scheme}://{wifi.ip}:{settings.wifi_port}" if wifi else None
+    records_dir = settings.data_dir / ".runtime" / "wifi-inspections" if wifi else settings.data_dir
+    db = db or DatabaseManager(records_dir)
     jobs = JobManager(inspector, settings, db)
 
     @asynccontextmanager
@@ -160,9 +210,41 @@ def create_app(settings=None, inspector=None, db=None):
             await warmup
         jobs.close()
 
-    api = FastAPI(title="Product Inspection API", lifespan=lifespan)
-    api.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1", "testserver"])
+    api = FastAPI(title="Product Inspection API", lifespan=lifespan,
+                  docs_url=None if wifi else "/docs",
+                  redoc_url=None if wifi else "/redoc",
+                  openapi_url=None if wifi else "/openapi.json")
     api.state.jobs = jobs
+
+    if wifi:
+        @api.middleware("http")
+        async def wifi_session(request, call_next):
+            try:
+                client_ip = ip_address(request.client.host) if request.client else None
+            except ValueError:
+                client_ip = None
+            if client_ip is None or client_ip not in wifi.network:
+                return Response("Connect to the same local network.", status_code=403)
+            if request.url.path != "/" and not request.url.path.startswith("/api/"):
+                return await call_next(request)
+            https = request.url.scheme == "https"
+            cookie_name = f"__Host-{SESSION_COOKIE}" if https else SESSION_COOKIE
+            owner = request.cookies.get(cookie_name, "")
+            new_session = not re.fullmatch(r"[A-Za-z0-9_-]{32}", owner)
+            if new_session:
+                owner = token_urlsafe(24)
+            request.state.owner = owner
+            response = await call_next(request)
+            response.headers["Cache-Control"] = "private, no-store"
+            if new_session:
+                response.set_cookie(cookie_name, owner, secure=https, httponly=True, samesite="strict")
+            return response
+        api.add_middleware(GZipMiddleware, minimum_size=1024, compresslevel=5)
+    api.add_middleware(TrustedHostMiddleware, allowed_hosts=[str(wifi.ip)] if wifi else
+                       ["localhost", "127.0.0.1", "testserver"])
+
+    def owner_of(request):
+        return request.state.owner if wifi else None
 
     @api.get("/api/health")
     def health():
@@ -175,11 +257,11 @@ def create_app(settings=None, inspector=None, db=None):
                              "patchcore": bool(p.patchcore_checkpoint)} for p in load_profiles(settings.data_dir).values()]
             except (ValueError, OSError) as exc:
                 profile_error = str(exc)[:300]
-        return {"status": "online", "model": ("CLIP ViT-B/32 INT8" if isinstance(inspector, ClipInspector) else
+        return {"status": "online", "shared": bool(wifi), "model": ("CLIP ViT-B/32 INT8" if isinstance(inspector, ClipInspector) else
                 settings.florence_checkpoint if vision else settings.checkpoint),
                 "engine": "CLIP" if isinstance(inspector, ClipInspector) else "Florence-2" if vision else "Qwen2.5-VL",
                 "model_status": inspector.status,
-                "profiles": profiles, "profile_error": profile_error,
+                "profiles": profiles, "profile_error": ("Inspection profile unavailable." if profile_error and wifi else profile_error),
                 "warning": warning, "blocked": bool(warning and (not settings.allow_low_ram or settings.device == "cuda"))}
 
     @api.get("/api/products")
@@ -190,6 +272,7 @@ def create_app(settings=None, inspector=None, db=None):
     async def submit_job(request: Request, mode: Literal["recognize", "inspect"] = "inspect",
                          profile: str | None = None, product: str | None = None,
                          manufacturer: str | None = None, model_name: str | None = None):
+        check_origin(request, wifi_origin(request))
         override = None
         if product:
             if not is_vision(inspector):
@@ -198,16 +281,20 @@ def create_app(settings=None, inspector=None, db=None):
                 override = confirmed_recognition(product, manufacturer, model_name)
             except ValueError as exc:
                 raise HTTPException(422, str(exc)) from exc
-        check_origin(request)
         mime = request.headers.get("content-type", "").split(";")[0].lower()
-        if mime not in MIME_TYPES:
+        multi_view = mime == "application/json" and mode == "inspect"
+        if mime not in MIME_TYPES and not multi_view:
             raise HTTPException(415, "Send a JPEG, PNG or WEBP image as the request body.")
-        content = await read_body(request, settings.max_upload_bytes)
+        limit = settings.max_upload_bytes
+        content = await read_body(request, 4 * ((limit + 2) // 3) + 4096 if multi_view else limit)
         try:
-            image = await asyncio.to_thread(decode_image, content, settings.max_upload_bytes)
-            quality = await asyncio.to_thread(assess_quality, image)
-            if quality.status == "unsuitable":
-                raise ValueError("Image is too small to inspect.")
+            if multi_view:
+                image = await asyncio.to_thread(decode_angles, content, limit)
+            else:
+                image = await asyncio.to_thread(decode_image, content, limit)
+                quality = await asyncio.to_thread(assess_quality, image)
+                if quality.status == "unsuitable":
+                    raise ValueError("Image is too small to inspect.")
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc
         if profile and is_vision(inspector):
@@ -216,25 +303,25 @@ def create_app(settings=None, inspector=None, db=None):
                     raise ValueError("Unknown inspection profile.")
             except (ValueError, OSError) as exc:
                 raise HTTPException(422, str(exc)[:300]) from exc
-        return {"job_id": jobs.submit(image, mode, profile, override)}
+        return {"job_id": jobs.submit(image, mode, profile, override, owner=owner_of(request))}
 
     @api.get("/api/jobs/{identifier}")
-    def job_status(identifier: str):
-        return jobs.get(identifier)
+    def job_status(identifier: str, request: Request):
+        return jobs.get(identifier, owner=owner_of(request))
 
     @api.get("/api/inspections")
-    def history():
-        return db.list_inspections()
+    def history(request: Request):
+        return db.list_inspections(owner=owner_of(request))
 
-    def record(identifier):
+    def record(identifier, owner):
         try:
-            return db.get(identifier)
+            return db.get(identifier, owner=owner)
         except (KeyError, FileNotFoundError, ValueError) as exc:
             raise HTTPException(404, "Inspection or image not found.") from exc
 
     @api.get("/api/inspections/{identifier}")
-    def get_inspection(identifier: str):
-        row, _, result = record(identifier)
+    def get_inspection(identifier: str, request: Request):
+        row, _, result = record(identifier, owner_of(request))
         return {"id": row["id"], "created_at": row["created_at"], "result": result.model_dump(mode="json"),
                 "report": report_view(result),
                 "image_url": f"/api/inspections/{identifier}/image",
@@ -243,7 +330,7 @@ def create_app(settings=None, inspector=None, db=None):
     @api.post("/api/inspections/{identifier}/revise", status_code=202)
     async def revise(identifier: str, request: Request):
         """Rerun the original product photo. A label close-up is only used for OCR."""
-        check_origin(request)
+        check_origin(request, wifi_origin(request))
         if not is_vision(inspector):
             raise HTTPException(422, "Product revision requires a vision backend.")
         body = await read_body(request, 4 * ((settings.max_upload_bytes + 2) // 3) + 16384)
@@ -251,7 +338,8 @@ def create_app(settings=None, inspector=None, db=None):
             revision = Revision.model_validate_json(body)
         except ValueError as exc:
             raise HTTPException(422, "Invalid product details or label. Check the field lengths.") from exc
-        _, image, previous = await asyncio.to_thread(record, identifier)
+        owner = owner_of(request)
+        _, image, previous = await asyncio.to_thread(record, identifier, owner)
         label = None
         try:
             if revision.profile and revision.profile not in load_profiles(settings.data_dir):
@@ -282,18 +370,19 @@ def create_app(settings=None, inspector=None, db=None):
                 rec.sources[field] = "User entry"
             else:
                 rec.sources.pop(field, None)
-        return {"job_id": jobs.submit(image, "inspect", revision.profile, rec, label)}
+        views = [image.crop((x, y, x+w, y+h)) for x, y, w, h in previous.view_rects]
+        return {"job_id": jobs.submit(views or image, "inspect", revision.profile, rec, label, owner=owner)}
 
     @api.get("/api/inspections/{identifier}/image")
-    def get_image(identifier: str):
-        _, image, _ = record(identifier)
+    def get_image(identifier: str, request: Request):
+        _, image, _ = record(identifier, owner_of(request))
         output = BytesIO()
         image.save(output, format="PNG")
         return Response(output.getvalue(), media_type="image/png")
 
     @api.get("/api/inspections/{identifier}/report")
-    def get_report(identifier: str):
-        row, image, result = record(identifier)
+    def get_report(identifier: str, request: Request):
+        row, image, result = record(identifier, owner_of(request))
         pdf = generate_pdf(identifier, row["created_at"], image, result)
         return Response(pdf, media_type="application/pdf",
                         headers={"Content-Disposition": f'attachment; filename="inspection-{identifier}.pdf"'})

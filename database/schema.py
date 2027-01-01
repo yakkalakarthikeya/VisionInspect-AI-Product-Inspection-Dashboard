@@ -24,4 +24,9 @@ CREATE TABLE IF NOT EXISTS findings (
     PRIMARY KEY (inspection_id, position)
 );
 CREATE INDEX IF NOT EXISTS inspection_date ON inspections(created_at DESC);
+CREATE TABLE IF NOT EXISTS inspection_owners (
+    inspection_id TEXT PRIMARY KEY REFERENCES inspections(id) ON DELETE CASCADE,
+    owner TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS inspection_owner ON inspection_owners(owner);
 """

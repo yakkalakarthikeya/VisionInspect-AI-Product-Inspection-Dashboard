@@ -6,8 +6,8 @@ PRODUCT_CONTEXT = {
     "laptop": (
         "A laptop combines a portable computer, a hinged display and a built-in keyboard. "
         "The display and its bezel form the upper assembly, while the keyboard, trackpad "
-        "and most ports sit in the base. A close-up of the screen helps evaluate display damage. "
-        "Views of the base and hinges can show whether the casing or ports are affected."
+        "and most ports sit in the base. A model number on the base label can help identify which "
+        "replacement parts and accessories fit this unit."
     ),
     "power_adapter": (
         "A wall charger converts power from a wall outlet into the output used by a compatible device. "
@@ -48,7 +48,36 @@ PRODUCT_CONTEXT = {
     ),
 }
 
+FOLLOW_UP_CONTEXT = {
+    "laptop": (
+        "Include the full display and its bezel in the next photo so the location and extent of any "
+        "marks are clear. Photograph the hinge, port edges and underside separately. These views can "
+        "help distinguish a display-only issue from visible damage elsewhere on the laptop."
+    ),
+    "power_adapter": (
+        "Photograph the unplugged adapter from both ends so the plug pins, output connector and "
+        "housing seams are visible. Include a close view of the rating label to document the input "
+        "and output markings for this unit."
+    ),
+    "usb_cable": (
+        "Lay the cable out in even light so both connectors, the bends at the ends and the full "
+        "length of the jacket are visible. Add a close-up of any gap, kink or split to show exactly "
+        "which part of the cable is affected."
+    ),
+    "phone": (
+        "Capture the front and back separately, then take a side view along the frame and a close-up "
+        "of the charging port. These angles help locate damage around the screen, edges or connector."
+    ),
+    "bottle": (
+        "Photograph the rim, closure and base from separate angles. A close-up can show whether "
+        "a mark sits on the label, on the outside surface or at the edge of the opening."
+    ),
+}
+
 DAMAGE_EFFECTS = (
+    (r"detached screen assembly",
+     "A separated display can expose internal parts and leave the screen or its ribbon cable unsupported. "
+     "A close inspection can establish which components are still attached and which parts need repair."),
     (r"(?:screen|display|lcd).*(?:fracture|crack|damage)|(?:fracture|crack).*(?:screen|display|lcd)",
      "A fractured display panel can obscure part of the picture or leave lines and dark patches. "
      "Surface glass damage and panel damage call for different repairs. A close view of the "
@@ -83,15 +112,16 @@ def product_description(result, view):
                    else "The inspection records visual observations for the product shown in the photo.")
 
     labels = {"brand": "brand", "model_name": "model", "specifications": "specification markings"}
-    identity = []
-    for field in view["fields"]:
-        value = field["value"]
-        if field["key"] in labels and value:
-            identity.append(f"{labels[field['key']]} “{value}”")
+    identity = [f"{labels[field['key']]} “{field['value']}”" for field in view["fields"]
+                if field["key"] in labels and field["value"]]
     paragraphs = [context]
     if identity:
         details = identity[0] if len(identity) == 1 else ", ".join(identity[:-1]) + " and " + identity[-1]
-        paragraphs.append(f"For this unit, the inspection record lists {details}. The table gives the source for each detail.")
+        paragraphs.append(f"The record for this unit identifies {details}. "
+                          "Check values read from a photograph against the printed label when confirming the unit.")
+    if recognition.visible_components:
+        paragraphs.append("Components identified in the photo include "
+                          + ", ".join(recognition.visible_components) + ".")
     missing = []
     if not recognition.manufacturer:
         missing.append("the manufacturer name")
@@ -104,15 +134,20 @@ def product_description(result, view):
 
 
 def condition_description(result, view):
+    if result.view_rects:
+        return result.assessment.explanation
     if view["supported"]:
-        text = ("The inspection recorded visible evidence of damage. Review the affected area and the "
-                "finding’s severity before deciding whether further assessment is needed.")
+        text = ("The inspection found visible evidence of damage in the photographed area. "
+                "The assessment describes its location and the factors that may affect use.")
         if view["possible"]:
             text += " Other observations still need a clearer view."
         return text
     if view["possible"]:
-        return ("The inspection flagged possible damage in the photographed area. The observations below "
-                "explain why it was flagged and which areas to capture again.")
+        if view["possible"] == 1:
+            return ("The inspection flagged one area for review. The photo provides a basis for a closer "
+                    "look, and the damage assessment describes the pattern and what could explain it.")
+        return ("The inspection flagged multiple signs of possible damage. The damage assessment describes the "
+                "evidence for each finding and where additional photos could clarify the condition.")
     if view["grade"] != "Ungraded":
         return ("The visual check found no supported damage in the photographed area. Review the other "
                 "sides and assess the product’s function separately for a fuller picture of its condition.")
@@ -121,6 +156,17 @@ def condition_description(result, view):
                 "the frame still need a closer view before the overall condition can be assessed.")
     return ("The available inspection evidence leaves the product’s condition unresolved. Use the "
             "scope and follow-up below to identify what needs another look.")
+
+
+def follow_up_description(result, view):
+    """Describe additional views relevant to the selected product."""
+    context = FOLLOW_UP_CONTEXT.get(view["product_id"])
+    if context:
+        return context
+    areas = [area[0].lower() + area[1:] for area in result.criteria if area]
+    if areas:
+        return "Add close-ups in even light, paying particular attention to " + ", ".join(areas) + "."
+    return "Add a clear view of each side and a close-up of the area of concern."
 
 
 def damage_effect(finding):

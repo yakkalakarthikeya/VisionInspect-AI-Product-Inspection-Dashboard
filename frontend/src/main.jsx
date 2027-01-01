@@ -69,6 +69,8 @@ function UploadPanel({ onInspect, busy, online, onError, onReset }) {
   const [preview, setPreview] = useState('')
   const [drag, setDrag] = useState(false)
   const input = useRef(null)
+  const cameraInput = useRef(null)
+  const canTakePhoto = window.matchMedia('(pointer: coarse)').matches
   useEffect(() => {
     if (!file) { setPreview(''); return }
     const url = URL.createObjectURL(file)
@@ -85,6 +87,10 @@ function UploadPanel({ onInspect, busy, online, onError, onReset }) {
     onReset()
     setFile(next)
   }
+  function selectFromPicker(event) {
+    select(event.target.files[0])
+    event.target.value = ''
+  }
   return <section className="card camera-card">
     <div className="card-heading"><div className="heading-icon"><Icon name="image"/></div>
       <div><h2>Product image</h2><p>Choose a photo from your device</p></div></div>
@@ -96,8 +102,14 @@ function UploadPanel({ onInspect, busy, online, onError, onReset }) {
         <strong>Drop a product image here</strong><span>JPEG, PNG or WEBP · up to 20 MB</span>
       </>}
       <input ref={input} type="file" accept="image/jpeg,image/png,image/webp" hidden
-        onChange={e => { select(e.target.files[0]); e.target.value = '' }}/>
+        onChange={selectFromPicker}/>
       <button className="button secondary" disabled={busy} onClick={() => input.current?.click()}>{file ? 'Replace image' : 'Choose image'}</button>
+      {canTakePhoto && <>
+        <input ref={cameraInput} type="file" accept="image/*" capture="environment" hidden onChange={selectFromPicker}/>
+        <button className="button secondary" disabled={busy} onClick={() => cameraInput.current?.click()}>
+          <Icon name="camera" size={18}/> Take photo
+        </button>
+      </>}
     </div>
     <div className="camera-actions">
       <button className="button primary" disabled={!file || busy || !online} onClick={() => onInspect(file)}>
@@ -238,6 +250,7 @@ function App() {
         <div className="page-intro"><div className="eyebrow"><span className="eyebrow-line"/> VISION WORKSPACE</div>
           <h1>{title}</h1><p>{subtitle}</p></div>
         {error && <div className="alert" role="alert">{error}<button onClick={() => setError('')} aria-label="Dismiss error">×</button></div>}
+        {health?.shared && <p className="shared-workspace">Wi-Fi workspace · Your saved inspections are available in this browser session. Download any PDFs you want to keep.</p>}
         {health?.warning && <div className="hardware-warning" role="alert">
           <strong>Model setup needs attention</strong><span>{health.warning}</span>
           <small>See the Windows setup in the project README. Restart the backend after changing PyTorch.</small>

@@ -70,7 +70,7 @@ function ProductReview({ record, onConfirm, busy, health }) {
           <input type="file" accept="image/png,image/jpeg,image/webp" onChange={e => setLabel(e.target.files[0])}/>
         </label>
       </div>
-      <p>Use a sharp photo of the label on this unit. Only the original product photo is checked for damage.</p>
+      <p>Use a sharp photo of the label on this unit. Damage checks use the original inspection views.</p>
       <div className="review-grid">
         {report.fields.map(({key, label, value}) => <label key={key}>{label}
           <input maxLength={limits[key]} value={fields[key] ?? (product === report.product_id ? value || '' : '')}

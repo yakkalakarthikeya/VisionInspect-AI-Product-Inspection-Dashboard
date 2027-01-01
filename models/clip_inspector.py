@@ -126,9 +126,15 @@ class ClipInspector:
 
     def _encode(self, image):
         self.load()
+        pixels = image_tensor(image)
         with self._lock:
-            vector = embedding(self._vision, {"pixel_values": image_tensor(image)}, "image_embeds")
-            return normalize(vector)[0]
+            # Product identification and damage screening both use the original view.
+            cached = getattr(self, "_last_encoding", None)
+            if cached is not None and np.array_equal(pixels, cached[0]):
+                return cached[1]
+            vector = normalize(embedding(self._vision, {"pixel_values": pixels}, "image_embeds"))[0]
+            self._last_encoding = (pixels, vector)
+            return vector
 
     def screen_damage(self, image, recognition):
         # Revisions can supply a confirmed product without calling recognize first.

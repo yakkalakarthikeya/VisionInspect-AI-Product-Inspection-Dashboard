@@ -1,6 +1,7 @@
 """Application settings. Environment variables are read when the process starts."""
 from dataclasses import dataclass
 from importlib.metadata import PackageNotFoundError, version
+from ipaddress import IPv4Interface
 from pathlib import Path
 import os
 
@@ -35,6 +36,8 @@ class Settings:
     vision_backend: str = "clip"
     florence_checkpoint: str = "florence-community/Florence-2-base-ft"
     vision_device: str = "cpu"
+    wifi_interface: IPv4Interface | None = None
+    wifi_port: int = 8000
 
     @classmethod
     def from_env(cls):
@@ -55,6 +58,11 @@ class Settings:
         def flag(name):
             return os.getenv(name, "0").lower() in {"1", "true", "yes"}
         data_dir = Path(os.getenv("INSPECT_DATA_DIR", str(ROOT / "data"))).resolve()
+        wifi_address = os.getenv("INSPECT_WIFI_INTERFACE")
+        wifi_interface = IPv4Interface(wifi_address) if wifi_address else None
+        wifi_port = positive("INSPECT_WIFI_PORT", cls.wifi_port)
+        if wifi_port > 65535:
+            raise ValueError("INSPECT_WIFI_PORT must be at most 65535")
         return cls(
             vision_backend=backend,
             vision_device=vision_device,
@@ -68,4 +76,6 @@ class Settings:
             max_new_tokens=positive("INSPECT_MAX_NEW_TOKENS", 1200),
             local_files_only=flag("INSPECT_OFFLINE"),
             allow_low_ram=flag("INSPECT_ALLOW_LOW_RAM"),
+            wifi_interface=wifi_interface,
+            wifi_port=wifi_port,
         )

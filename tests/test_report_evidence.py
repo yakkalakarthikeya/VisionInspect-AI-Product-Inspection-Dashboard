@@ -13,7 +13,7 @@ from inspection import product_label
 from inspection.profiles import Profile
 from inspection.vision_pipeline import inspect_vision_image
 from models.clip_inspector import confirmed_recognition
-from models.damage_screen import ALL_CHECKS, radial_damage, screen
+from models.damage_screen import ALL_CHECKS, GLASS, SEPARATION, radial_damage, screen
 from models.florence_inspector import FlorenceInspector
 from reporting.summary import report_view
 from reporting.pdf_generator import generate_pdf
@@ -74,6 +74,17 @@ def test_screen_evidence_rejects_grids_and_locates_radial_lines():
         draw.line((330, 140, 330+95*np.cos(theta), 140+95*np.sin(theta)), "white", width=2)
     box = radial_damage(picture)
     assert box.x1 < 660 < box.x2 and box.y1 < 318 < box.y2
+
+
+def test_phone_screening_keeps_separate_glass_and_assembly_findings(image):
+    features = np.tile([[.30, 0], [.27, 0]], (len(ALL_CHECKS), 1))
+    for check in (GLASS, SEPARATION):
+        features[2 * ALL_CHECKS.index(check) + 1, 0] = .34
+    status, findings, _ = screen(image, confirmed_recognition("phone"),
+                                 lambda _: np.array([1., 0.]), features)
+    assert status == "flagged"
+    assert [f.defect.name for f in findings] == ["Possible detached screen assembly", "Possible cracked glass"]
+    assert all(f.verdict == "uncertain" for f in findings)
 
 
 @pytest.mark.parametrize("positive", [True, False])
